@@ -2,10 +2,49 @@
 // 振った人のブラウザでシミュレーションし、軌跡(フレーム)を記録→全員で同じ映像を再生する方式
 import * as CANNON from 'cannon-es';
 
-export const BOWL = { bottomR: 2.6, rimR: 5.4, depth: 3.0, tableY: -0.9 };
+// 丼の内側断面 [半径, 高さ]：底は浅く、上に行くほど立ち上がる（飛び出しにくい）
+const PROFILE = [[3.4, 0], [5.5, 1.2], [6.5, 2.7], [6.9, 4.4]];
+export const BOWL = { bottomR: 3.4, rimR: 6.9, depth: 4.4, tableY: -0.9, profile: PROFILE };
+export const DIE_CUT = 0.13; // 角の面取り量（見た目の角丸と合わせる）
 export const FPS = 30;
 // BoxGeometry のマテリアル順 [+x,-x,+y,-y,+z,-z] に対応する出目（対面の和が7）
 export const FACE_VALUES = [1, 6, 2, 5, 3, 4];
+
+// 角を落とした立方体（切頂立方体）の凸多面体
+function chamferedDieShape(h = 0.5, c = DIE_CUT) {
+  const verts = [], idx = new Map();
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) for (let a = 0; a < 3; a++) {
+    const v = [sx * h, sy * h, sz * h];
+    v[a] = [sx, sy, sz][a] * (h - c);
+    idx.set(`${sx}${sy}${sz}${a}`, verts.length);
+    verts.push(v);
+  }
+  const faces = [];
+  const sortFace = (ids, n) => {
+    const cen = [0, 1, 2].map((k) => ids.reduce((s, i) => s + verts[i][k], 0) / ids.length);
+    // 面内の基底
+    const ref = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const u = [n[1] * ref[2] - n[2] * ref[1], n[2] * ref[0] - n[0] * ref[2], n[0] * ref[1] - n[1] * ref[0]];
+    const w = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+    const ang = (i) => { const d = verts[i].map((x, k) => x - cen[k]); return Math.atan2(d[0] * w[0] + d[1] * w[1] + d[2] * w[2], d[0] * u[0] + d[1] * u[1] + d[2] * u[2]); };
+    return ids.sort((a, b) => ang(a) - ang(b));
+  };
+  // 6つの八角形
+  for (let a = 0; a < 3; a++) for (const s of [-1, 1]) {
+    const ids = [];
+    verts.forEach((v, i) => { if (Math.abs(v[a] - s * h) < 1e-9) ids.push(i); });
+    const n = [0, 0, 0]; n[a] = s;
+    faces.push(sortFace(ids, n));
+  }
+  // 8つの三角形
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+    const ids = [0, 1, 2].map((a) => idx.get(`${sx}${sy}${sz}${a}`));
+    const l = Math.sqrt(3);
+    faces.push(sortFace(ids, [sx / l, sy / l, sz / l]));
+  }
+  return new CANNON.ConvexPolyhedron({ vertices: verts.map((v) => new CANNON.Vec3(...v)), faces });
+}
+let dieShape = null;
 
 function buildWorld() {
   const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -55, 0) });
@@ -15,8 +54,8 @@ function buildWorld() {
   const mBowl = new CANNON.Material('bowl');
   const mDie = new CANNON.Material('die');
   const mTable = new CANNON.Material('table');
-  world.addContactMaterial(new CANNON.ContactMaterial(mBowl, mDie, { friction: 0.06, restitution: 0.45 }));
-  world.addContactMaterial(new CANNON.ContactMaterial(mDie, mDie, { friction: 0.15, restitution: 0.3 }));
+  world.addContactMaterial(new CANNON.ContactMaterial(mBowl, mDie, { friction: 0.03, restitution: 0.32 }));
+  world.addContactMaterial(new CANNON.ContactMaterial(mDie, mDie, { friction: 0.08, restitution: 0.3 }));
   world.addContactMaterial(new CANNON.ContactMaterial(mTable, mDie, { friction: 0.5, restitution: 0.2 }));
 
   const table = new CANNON.Body({ mass: 0, material: mTable });
@@ -27,25 +66,31 @@ function buildWorld() {
 
   const bowl = new CANNON.Body({ mass: 0, material: mBowl });
   bowl.addShape(new CANNON.Cylinder(BOWL.bottomR + 0.4, BOWL.bottomR + 0.4, 0.5, 16), new CANNON.Vec3(0, -0.25, 0));
-  const N = 28, dr = BOWL.rimR - BOWL.bottomR, dh = BOWL.depth;
-  const L = Math.hypot(dr, dh), tilt = Math.atan2(dr, dh), th = 0.5;
-  const rMid = (BOWL.bottomR + BOWL.rimR) / 2, yMid = dh / 2;
-  const w = (2 * Math.PI * BOWL.rimR / N) * 1.2;
-  const qz = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(0, 0, 1), -tilt);
-  for (let i = 0; i < N; i++) {
-    const phi = (i / N) * Math.PI * 2;
-    const qy = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(0, 1, 0), phi);
-    const q = qy.mult(qz);
-    const lx = rMid + Math.cos(tilt) * th / 2, ly = yMid - Math.sin(tilt) * th / 2;
-    const pos = new CANNON.Vec3(lx * Math.cos(phi), ly, -lx * Math.sin(phi));
-    bowl.addShape(new CANNON.Box(new CANNON.Vec3(th / 2, L / 2 + 0.25, w / 2)), pos, q);
+  const N = 28, th = 0.5;
+  const P = BOWL.profile;
+  for (let k = 0; k < P.length - 1; k++) {
+    const [r1, y1] = P[k], [r2, y2] = P[k + 1];
+    const dr = r2 - r1, dh = y2 - y1;
+    const L = Math.hypot(dr, dh), tilt = Math.atan2(dr, dh);
+    const rMid = (r1 + r2) / 2, yMid = (y1 + y2) / 2;
+    const w = (2 * Math.PI * r2 / N) * 1.25;
+    const qz = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(0, 0, 1), -tilt);
+    for (let i = 0; i < N; i++) {
+      const phi = (i / N) * Math.PI * 2;
+      const qy = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(0, 1, 0), phi);
+      const q = qy.mult(qz);
+      const lx = rMid + Math.cos(tilt) * th / 2, ly = yMid - Math.sin(tilt) * th / 2;
+      const pos = new CANNON.Vec3(lx * Math.cos(phi), ly, -lx * Math.sin(phi));
+      bowl.addShape(new CANNON.Box(new CANNON.Vec3(th / 2, L / 2 + 0.2, w / 2)), pos, q);
+    }
   }
   world.addBody(bowl);
 
   const dice = [];
   for (let i = 0; i < 3; i++) {
-    const d = new CANNON.Body({ mass: 1, material: mDie, shape: new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5)) });
-    d.linearDamping = 0.05; d.angularDamping = 0.08;
+    dieShape = dieShape || chamferedDieShape();
+    const d = new CANNON.Body({ mass: 1, material: mDie, shape: dieShape });
+    d.linearDamping = 0.03; d.angularDamping = 0.03;
     d.sleepSpeedLimit = 0.25; d.sleepTimeLimit = 0.4;
     world.addBody(d);
     dice.push(d);
@@ -76,14 +121,14 @@ export function simulateThrow(power = 0.5, fromAngle = Math.random() * Math.PI *
   const sx = Math.cos(fromAngle), sz = Math.sin(fromAngle);
   dice.forEach((d, i) => {
     const side = (i - 1) * 1.35;
-    d.position.set(sx * 3.2 - sz * side + (Math.random() - 0.5) * 0.3, 4.6 + i * 0.35, sz * 3.2 + sx * side + (Math.random() - 0.5) * 0.3);
+    d.position.set(sx * 4.4 - sz * side + (Math.random() - 0.5) * 0.3, 5.4 + i * 0.35, sz * 4.4 + sx * side + (Math.random() - 0.5) * 0.3);
     d.quaternion.setFromEuler(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
-    const spd = 6 + power * 18 + Math.random() * 2;
+    const spd = 6 + power * 22 + Math.random() * 2;
     const spread = (Math.random() - 0.5) * 0.7;
     const dx = -sx * Math.cos(spread) + sz * Math.sin(spread);
     const dz = -sz * Math.cos(spread) - sx * Math.sin(spread);
-    d.velocity.set(dx * spd, -3 - Math.random() * 2 + power * 2, dz * spd);
-    d.angularVelocity.set((Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
+    d.velocity.set(dx * spd, -3 - Math.random() * 2 + power * power * 9, dz * spd);
+    d.angularVelocity.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16);
   });
 
   const events = [];

@@ -3,10 +3,11 @@ import * as THREE from 'three';
 import { now, dbUpdate, dbSet, dbTx, dbRemove } from './net.js';
 import { simulateThrow, decodeFrames, FPS, BOWL } from './dice-physics.js';
 import { TABLE_Y, makeChipStack } from './scene.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { sfxDice, sfxChip, sfxWin, sfxLose, sfxTick } from './audio.js';
 
 const BET_MS = 20000, TURN_MS = 25000, HOUSE_DELAY = 1600, AFTER_ROLL = 1500, RESULT_MS = 7000;
-const K = 0.035; // 物理単位 → ワールド(m)
+const K = 0.043; // 物理単位 → ワールド(m)
 
 // ---------- 役判定 ----------
 export function evalHand(faces, out) {
@@ -21,18 +22,13 @@ export function evalHand(faces, out) {
   if (s[1] === s[2]) return { k: 'point', point: s[0], label: `${s[0]}の目`, rank: s[0], mult: 1, final: true };
   return { k: 'none', label: '目なし', rank: -5, mult: -1, final: false };
 }
-// 親の即決（子が振らずに勝負がつく）：役（ピンゾロ/ゾロ目/シゴロ/ヒフミ）・ションベン・目なしのみ
-const parentInstant = (h) => h.k !== 'point';
 // 子1人あたりの精算倍率（子から見た +勝ち/−負け）
+// 全員が振り終わってから、役の強い方が勝ち。倍率は勝った側の役（ヒフミで負けた側は最低2倍払い）
 function settleMult(P, C) {
-  if (parentInstant(P)) {
-    if (P.mult > 0) return -P.mult;           // 親の役で勝ち
-    return P.k === 'hifumi' ? 2 : 1;          // 親のヒフミ/ションベン/目なしで負け
-  }
-  if (!C) return 0;
-  if (C.rank > P.rank) return C.mult > 0 ? C.mult : 1;
-  if (C.rank === P.rank) return 0;
-  return C.mult < 0 ? C.mult : -1;
+  if (!P || !C) return 0;
+  if (C.rank === P.rank) return 0;                       // ワカレ
+  if (C.rank > P.rank) return Math.max(C.mult > 0 ? C.mult : 1, P.k === 'hifumi' ? 2 : 1);
+  return -Math.max(P.mult > 0 ? P.mult : 1, C.k === 'hifumi' ? 2 : 1);
 }
 
 function dieTextures() {
@@ -78,20 +74,23 @@ export class Chinchiro {
     g.scale.setScalar(K);
     g.position.set(0, TABLE_Y + 0.04 + 0.9 * K, 0);
     this.T.grp.add(g);
-    const prof = [[0.01, 0], [BOWL.bottomR, 0], [BOWL.rimR, BOWL.depth], [BOWL.rimR + 0.35, BOWL.depth + 0.05], [BOWL.rimR + 0.25, BOWL.depth - 0.4], [BOWL.bottomR + 0.6, -0.4], [BOWL.bottomR, -0.5], [BOWL.bottomR, -0.9], [0.01, -0.9]];
-    const lathe = new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 28);
+    const prof = [[0.01, 0], ...BOWL.profile, [BOWL.rimR + 0.4, BOWL.depth + 0.05], [BOWL.rimR + 0.3, BOWL.depth - 0.5], [BOWL.rimR - 0.3, 2.2], [BOWL.bottomR + 1.2, -0.3], [BOWL.bottomR, -0.5], [BOWL.bottomR, -0.9], [0.01, -0.9]];
+    const lathe = new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 40);
     const cv = document.createElement('canvas'); cv.width = 16; cv.height = 128;
     const cg = cv.getContext('2d');
     cg.fillStyle = '#f2efe8'; cg.fillRect(0, 0, 16, 128);
-    cg.fillStyle = '#1d4a96'; cg.fillRect(0, 80, 16, 16); cg.fillRect(0, 99, 16, 2); cg.fillRect(0, 36, 16, 20);
-    cg.fillStyle = '#b02020'; cg.fillRect(0, 44, 16, 4);
+    // LatheのUV(v)は頂点番号順：内側(0〜4)→縁(5)→外側
+    const row = (v) => (1 - v / (prof.length - 1)) * 128;
+    cg.fillStyle = '#1d4a96'; cg.fillRect(0, row(5), 16, row(3.6) - row(5)); cg.fillRect(0, row(2.4), 16, 2);
+    cg.fillRect(0, row(7.6), 16, row(6.4) - row(7.6));
+    cg.fillStyle = '#b02020'; cg.fillRect(0, row(7.1), 16, 3);
     const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
     const bowl = new THREE.Mesh(lathe, new THREE.MeshLambertMaterial({ map: tex, color: 0xb8b2a6, side: THREE.DoubleSide, flatShading: true }));
     bowl.castShadow = true;
     g.add(bowl);
     const mats = dieTextures();
     this.dice = [0, 1, 2].map((i) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mats);
+      const m = new THREE.Mesh(new RoundedBoxGeometry(1, 1, 1, 3, 0.16), mats);
       m.castShadow = true;
       m.position.set((i - 1) * 1.2, 0.5, 0);
       g.add(m);
@@ -130,7 +129,10 @@ export class Chinchiro {
       const allReady = bettors.length && children.every((u) => st.ready?.[u]);
       if (t >= st.deadline || allReady) {
         if (!bettors.length) return write({ deadline: t + BET_MS });
-        return write({ phase: 'roll', order: [st.parent, ...bettors], turn: 0, tries: 0, roll: null, hands: null, turnStart: t, turnDeadline: t + TURN_MS, ready: null });
+        // 子：賭け額の多い順 → 最後に親
+        const seatOrder = (u) => seated.indexOf(u);
+        const kids = [...bettors].sort((a, b) => (st.bets[b] - st.bets[a]) || (seatOrder(a) - seatOrder(b)));
+        return write({ phase: 'roll', order: [...kids, st.parent], turn: 0, tries: 0, roll: null, hands: null, turnStart: t, turnDeadline: t + TURN_MS, ready: null });
       }
       return;
     }
@@ -147,7 +149,7 @@ export class Chinchiro {
       if (!h.final && st.tries < 2) return write({ tries: st.tries + 1, roll: null, turnStart: t, turnDeadline: t + TURN_MS });
       if (!h.final) h = { ...h, label: '目なし（3投）', final: true };
       const hands = { ...(st.hands || {}), [roller]: h };
-      if ((st.turn === 0 && parentInstant(h)) || st.turn + 1 >= st.order.length) return this.hostResult(write, hands);
+      if (st.turn + 1 >= st.order.length) return this.hostResult(write, hands);
       return write({ ['hands/' + roller]: h, turn: st.turn + 1, tries: 0, roll: null, turnStart: t, turnDeadline: t + TURN_MS });
     }
     if (st.phase === 'result' && t >= st.until) {
@@ -157,7 +159,7 @@ export class Chinchiro {
   hostResult(write, hands) {
     const st = this.st, P = hands[st.parent];
     const lines = []; let parentDelta = 0;
-    for (const u of st.order.slice(1)) {
+    for (const u of st.order.filter((x) => x !== st.parent)) {
       const bet = st.bets?.[u] || 0;
       const m = settleMult(P, hands[u]);
       const d = bet * m;
@@ -275,7 +277,7 @@ export class Chinchiro {
     const mySeat = this.app.seatIndex('chin', this.app.uid);
     const ang = mySeat >= 0 ? this.T.seats[mySeat].ang : Math.PI / 2;
     const look = this.T.grp.localToWorld(new THREE.Vector3(0, TABLE_Y + 0.05, 0));
-    const pos = this.T.grp.localToWorld(new THREE.Vector3(Math.cos(ang) * 0.42, TABLE_Y + 0.5, Math.sin(ang) * 0.42));
+    const pos = this.T.grp.localToWorld(new THREE.Vector3(Math.cos(ang) * 0.5, TABLE_Y + 0.62, Math.sin(ang) * 0.5));
     return { key: 'chin-roll-' + st.round, pos, look, dur: 0.9 };
   }
 
@@ -317,7 +319,7 @@ export class Chinchiro {
     if (betting) msg = !st.deadline ? 'プレイヤーの着席を待っています' : isParent ? 'あなたが親です。子のベットを待っています' : '子はベットしてください';
     else if (st.phase === 'roll' && st.order) {
       const r = st.order[st.turn];
-      msg = `${name(r)} の番（${st.tries + 1}投目）${st.turn === 0 ? '［親］' : ''}`;
+      msg = `${name(r)} の番（${st.tries + 1}投目）${r === st.parent ? '［親］' : ''}`;
     } else if (st.phase === 'result') msg = `結果（親：${st.result?.plabel || ''}）`;
     document.getElementById('chinStatus').textContent = msg;
     document.getElementById('chinRollBox').classList.toggle('hidden', !this.myTurn());

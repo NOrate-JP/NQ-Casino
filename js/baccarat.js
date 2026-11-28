@@ -5,7 +5,7 @@ import { PeelCard, CARD_W, CARD_H, bacValue } from './cards.js';
 import { TABLE_Y, makeChipStack } from './scene.js';
 import { sfxChip, sfxFlip, sfxWin, sfxLose, sfxHeart, sfxTick } from './audio.js';
 
-const BET_MS = 20000, DEAL_MS = 2600, SQUEEZE_MS = 30000, AUTO_MS = 1100, STEP_PAUSE = 1300, RESULT_MS = 6500;
+const BET_MS = 20000, DEAL_MS = 1500, SQUEEZE_MS = 30000, AUTO_MS = 1100, STEP_PAUSE = 1300, RESULT_MS = 6500;
 const REVEAL_AT = 0.62;
 const SIDE_NAME = { p: 'PLAYER', b: 'BANKER', t: 'TIE' };
 
@@ -43,9 +43,9 @@ const betTotal = (b) => (b?.p || 0) + (b?.b || 0) + (b?.t || 0);
 // 卓上のカード位置（テーブルローカル）
 function slotPos(T, slot) {
   const side = slot[0] === 'p' ? -1 : 1, i = +slot[1];
-  const z = T.cz + 0.3;
-  if (i === 2) return { x: side * 0.69, z, rot: Math.PI / 2 };
-  return { x: side * (i === 0 ? 0.48 : 0.25), z, rot: 0 };
+  const z = T.cz + 0.21;
+  if (i === 2) return { x: side * 0.41, z: z + 0.27, rot: Math.PI / 2 };   // 3枚目は手前に横向き
+  return { x: side * (i === 0 ? 0.52 : 0.3), z, rot: 0 };
 }
 
 export class Baccarat {
@@ -101,7 +101,7 @@ export class Baccarat {
         const all = s.slots.every((k) => rev[k]);
         if (all) {
           if (!st.doneAt) return write({ doneAt: t });
-          if (t >= st.doneAt + STEP_PAUSE) {
+          if (t >= st.doneAt + (s.auto ? 700 : STEP_PAUSE)) {
             if (st.step + 1 < st.steps.length) return write(this.stepTimes(st, st.step + 1));
             return this.hostResult(write);
           }
@@ -123,7 +123,7 @@ export class Baccarat {
   stepTimes(st, i) {
     const s = st.steps[i];
     const sq = st.squeezer?.[s.side];
-    const live = sq && this.app.players[sq]?.online;
+    const live = !s.auto && sq && this.app.players[sq]?.online;
     return { phase: 'squeeze', step: i, doneAt: 0, deadline: now() + (live ? SQUEEZE_MS : AUTO_MS) };
   }
   hostDeal(write) {
@@ -140,7 +140,8 @@ export class Baccarat {
       }
       return best;
     };
-    const steps = [{ side: 'p', slots: ['p0', 'p1'] }, { side: 'b', slots: ['b0', 'b1'] }];
+    // 1枚目はディーラーがオープン → 2枚目以降を1枚ずつ配って絞る
+    const steps = [{ side: 'p', slots: ['p0'], auto: true }, { side: 'b', slots: ['b0'], auto: true }, { side: 'p', slots: ['p1'] }, { side: 'b', slots: ['b1'] }];
     if (h.p.length === 3) steps.push({ side: 'p', slots: ['p2'] });
     if (h.b.length === 3) steps.push({ side: 'b', slots: ['b2'] });
     const upd = {
@@ -208,7 +209,7 @@ export class Baccarat {
     for (const slot of ['p0', 'b0', 'p1', 'b1', 'p2', 'b2']) {
       if (!slots.includes(slot)) continue;
       const si = this.slotStep(slot);
-      const visible = +slot[1] < 2 || (st.phase === 'squeeze' && st.step >= si) || st.phase === 'result';
+      const visible = si <= 1 || (st.phase === 'squeeze' && st.step >= si) || st.phase === 'result';
       if (!visible) continue;
       const cardId = st.hand[slot[0]][+slot[1]];
       let c = this.cards[slot];
@@ -218,7 +219,7 @@ export class Baccarat {
         c.mesh.rotation.y = sp.rot;
         const to = new THREE.Vector3(sp.x, TABLE_Y + 0.036, sp.z);
         c.baseY = to.y;
-        const animate = fresh || (+slot[1] === 2 && st.phase === 'squeeze');
+        const animate = fresh || (st.phase === 'squeeze' && st.step === si && !rev[slot]);
         if (animate) {
           const from = this.T.shoePos.clone();
           c.anim = { from, to, t: -(fresh ? order * 0.42 : 0.1), dur: 0.45 };
@@ -229,7 +230,7 @@ export class Baccarat {
         this.cards[slot] = c;
         if (rev[slot] && !animate) c.setFaceUpImmediate(true);
       }
-      c.setCard(cardId);
+      c.setCard(cardId, !rev[slot]);
       if (rev[slot] && !c.faceUp && !c.flipping) {
         if (prev.rev?.[slot] || !prev.phase) c.setFaceUpImmediate(true);
         else { c.flip(); sfxFlip(); }
@@ -244,7 +245,7 @@ export class Baccarat {
     if (sig === this.stackSig) return;
     this.stackSig = sig;
     this.stacks.clear();
-    const radii = { p: 1.31, b: 1.03, t: 0.78 };
+    const radii = { p: 1.405, b: 1.185, t: 0.985 };
     for (const [u, b] of Object.entries(bets)) {
       const seat = this.app.seatIndex('bac', u);
       if (seat < 0) continue;
@@ -297,6 +298,11 @@ export class Baccarat {
     const st = this.st;
     if (st.phase !== 'squeeze' || !st.steps) return null;
     const s = st.steps[st.step];
+    if (s.auto) {
+      const look = this.T.grp.localToWorld(new THREE.Vector3(0, TABLE_Y, this.T.cz + 0.3));
+      const pos = this.T.grp.localToWorld(new THREE.Vector3(0, TABLE_Y + 1.0, this.T.cz + 1.05));
+      return { key: `bac-open-${st.round}`, pos, look, dur: 0.9 };
+    }
     const pts = s.slots.map((k) => slotPos(this.T, k));
     const cx = pts.reduce((a, p) => a + p.x, 0) / pts.length, cz = pts[0].z;
     const look = this.T.grp.localToWorld(new THREE.Vector3(cx, TABLE_Y, cz + 0.12));
@@ -309,7 +315,7 @@ export class Baccarat {
     const st = this.st;
     if (st.phase !== 'squeeze' || !st.steps) return false;
     const s = st.steps[st.step];
-    return s.slots.includes(slot) && st.squeezer?.[s.side] === this.app.uid && !(st.rev || {})[slot];
+    return !s.auto && s.slots.includes(slot) && st.squeezer?.[s.side] === this.app.uid && !(st.rev || {})[slot];
   }
   bindPointer() {
     const cv = this.s3.canvas;
@@ -364,7 +370,7 @@ export class Baccarat {
     const st = this.st;
     if (st.phase !== 'squeeze') return;
     const s = st.steps[st.step];
-    if (st.squeezer?.[s.side] !== this.app.uid) return;
+    if (s.auto || st.squeezer?.[s.side] !== this.app.uid) return;
     const upd = {}; s.slots.forEach((k) => { upd['rev/' + k] = true; });
     dbUpdate(this.base, upd);
   }
@@ -435,13 +441,13 @@ export class Baccarat {
     else if (st.phase === 'deal') msg = 'カードを配っています…';
     else if (st.phase === 'squeeze' && st.steps) {
       const s = st.steps[st.step], sq = st.squeezer?.[s.side];
-      const third = s.slots[0].endsWith('2') ? '（3枚目）' : '';
-      msg = sq ? `${name(sq)} が ${SIDE_NAME[s.side]}${third} を絞っています` : `ディーラーが ${SIDE_NAME[s.side]}${third} をオープン`;
+      const nth = `（${+s.slots[0][1] + 1}枚目）`;
+      msg = sq && !s.auto ? `${name(sq)} が ${SIDE_NAME[s.side]}${nth} を絞っています` : `ディーラーが ${SIDE_NAME[s.side]}${nth} をオープン`;
     } else if (st.phase === 'result') msg = '結果発表';
     document.getElementById('bacStatus').textContent = msg;
     // 絞り操作
     const s = st.phase === 'squeeze' && st.steps ? st.steps[st.step] : null;
-    const mine = s && st.squeezer?.[s.side] === me && s.slots.some((k) => !(st.rev || {})[k]);
+    const mine = s && !s.auto && st.squeezer?.[s.side] === me && s.slots.some((k) => !(st.rev || {})[k]);
     document.getElementById('sqCtrl').classList.toggle('hidden', !mine);
     // 出目履歴（ビーズロード）
     const road = document.getElementById('bacRoad');

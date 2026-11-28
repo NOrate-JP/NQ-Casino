@@ -172,7 +172,7 @@ export class Scene3D {
     leg.position.set(0, TABLE_Y / 2, 0.1); grp.add(leg);
     // シュー
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.4), new THREE.MeshLambertMaterial({ color: 0x101010, flatShading: true }));
-    shoe.position.set(0.95, TABLE_Y + 0.1, cz + 0.25); shoe.rotation.y = -0.4; grp.add(shoe);
+    shoe.position.set(1.08, TABLE_Y + 0.1, cz + 0.16); shoe.rotation.y = -0.5; grp.add(shoe);
     // ディーラー
     const dealer = this.makeAvatar(0x202020, 'DEALER', { bowtie: true, standing: true });
     dealer.position.set(0, 0, cz - 0.45); grp.add(dealer);
@@ -188,7 +188,7 @@ export class Scene3D {
     }
     // 中央の席から順に埋まるよう並べ替え
     const ordered = [3, 2, 4, 1, 5, 0, 6].map((i) => seats[i]);
-    return { grp, seats: ordered, cz, RR, shoePos: new THREE.Vector3(0.95, TABLE_Y + 0.12, cz + 0.25) };
+    return { grp, seats: ordered, cz, RR, shoePos: new THREE.Vector3(1.0, TABLE_Y + 0.12, cz + 0.2) };
   }
 
   baccaratFelt() {
@@ -213,17 +213,15 @@ export class Scene3D {
       });
       g.restore();
     };
-    ring(1.18 * m, 1.45 * m, 'rgba(20,60,160,0.35)', 'PLAYER  1:1', '#cfe0ff');
-    ring(0.9 * m, 1.16 * m, 'rgba(170,20,30,0.35)', 'BANKER  0.95:1', '#ffd6d6');
-    ring(0.68 * m, 0.88 * m, 'rgba(30,140,60,0.35)', 'TIE  8:1', '#d6ffd8');
+    ring(1.3 * m, 1.51 * m, 'rgba(20,60,160,0.35)', 'PLAYER  1:1', '#cfe0ff');
+    ring(1.09 * m, 1.28 * m, 'rgba(170,20,30,0.35)', 'BANKER  0.95:1', '#ffd6d6');
+    ring(0.9 * m, 1.07 * m, 'rgba(30,140,60,0.35)', 'TIE  8:1', '#d6ffd8');
     const box = (x, y, w, h, col, t) => {
       g.strokeStyle = col; g.lineWidth = 4; g.setLineDash([12, 8]); g.strokeRect(x - w / 2, y - h / 2, w, h); g.setLineDash([]);
-      g.fillStyle = col; g.font = 'bold 40px Georgia'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, x, y + h / 2 + 30);
+      g.fillStyle = col; g.font = 'bold 34px Georgia'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, x, y - h / 2 - 22);
     };
-    box(cx - 0.36 * m, 0.3 * m, 0.62 * m, 0.34 * m, '#9fc0ff', 'PLAYER');
-    box(cx + 0.36 * m, 0.3 * m, 0.62 * m, 0.34 * m, '#ffa0a0', 'BANKER');
-    g.fillStyle = '#e8d38a'; g.font = 'italic 34px Georgia'; g.textAlign = 'center';
-    g.fillText('NQ CASINO  —  BACCARAT', cx, 0.58 * m);
+    box(cx - 0.41 * m, 0.32 * m, 0.52 * m, 0.5 * m, '#9fc0ff', 'PLAYER');
+    box(cx + 0.41 * m, 0.32 * m, 0.52 * m, 0.5 * m, '#ffa0a0', 'BANKER');
     const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
     return t;
   }

@@ -37,8 +37,10 @@ function toTex(cv) {
 }
 
 const faceCache = new Map();
-export function faceTexture(card) {
-  if (faceCache.has(card)) return faceCache.get(card);
+// masked=true: 絞り中はカード隅のインデックス（♠3など）を指で隠す想定で描かない
+export function faceTexture(card, masked = false) {
+  const key = card + (masked ? 'm' : '');
+  if (faceCache.has(key)) return faceCache.get(key);
   const cv = mkCanvas(), g = cv.getContext('2d'), W = cv.width, H = cv.height;
   const s = cardSuit(card), r = cardRank(card), red = s === 1 || s === 2;
   const col = red ? '#c8102e' : '#141414';
@@ -51,7 +53,7 @@ export function faceTexture(card) {
     g.font = '36px serif'; g.fillText(SUITS[s], 30, 74);
     g.restore();
   };
-  corner(false); corner(true);
+  if (!masked) { corner(false); corner(true); }
   if (r <= 9) {
     const n = r + 1;
     const big = n === 1;
@@ -67,7 +69,7 @@ export function faceTexture(card) {
     g.fillStyle = col; g.font = 'bold 120px Georgia, serif'; g.fillText(RANKS[r], W / 2, H / 2 - 10);
     g.font = '50px serif'; g.fillText(SUITS[s], W / 2, H / 2 + 80);
   }
-  const t = toTex(cv); faceCache.set(card, t); return t;
+  const t = toTex(cv); faceCache.set(key, t); return t;
 }
 
 let backTex = null;
@@ -131,7 +133,7 @@ export class PeelCard {
     this.dir = new THREE.Vector2(1, 0);
     this.faceUp = false; this.flipT = 0; this.flipping = false;
   }
-  setCard(c) { this.card = c; this.uniforms.mapFace.value = faceTexture(c); }
+  setCard(c, masked = false) { this.card = c; this.uniforms.mapFace.value = faceTexture(c, masked); }
   extent(d = this.dir) { return Math.abs(d.x) * CARD_W / 2 + Math.abs(d.y) * CARD_H / 2; }
   setPeel(dx, dz, a) {
     const d = new THREE.Vector2(dx, dz);
