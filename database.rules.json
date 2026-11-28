@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "nqcasino": {
+      "rooms": {
+        "$code": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    }
+  }
+}

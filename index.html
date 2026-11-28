@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NQ CASINO</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=Rubik+Mono+One&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<!-- タイトル -->
+<div id="title" class="screen">
+  <div class="logo"><span>NQ</span> CASINO</div>
+  <div class="sub">BACCARAT ・ CHINCHIRO ・ ROULETTE</div>
+  <div class="card-panel">
+    <label>プレイヤー名<input id="nameInput" maxlength="12"></label>
+    <div class="cols">
+      <div class="col">
+        <h3>部屋を作る</h3>
+        <label>初期チップ<input id="initChips" type="number" value="10000" min="100" step="100"></label>
+        <label>チンチロの親
+          <select id="chinParent">
+            <option value="house">胴元（ハウス）固定</option>
+            <option value="rotate">プレイヤー持ち回り</option>
+          </select>
+        </label>
+        <button id="createBtn" class="btn gold">CREATE ROOM</button>
+      </div>
+      <div class="col">
+        <h3>部屋に入る</h3>
+        <label>ルームコード<input id="codeInput" inputmode="numeric" maxlength="4" placeholder="1234"></label>
+        <button id="joinBtn" class="btn">JOIN</button>
+      </div>
+    </div>
+    <div id="netStatus" class="net">CONNECTING…</div>
+  </div>
+</div>
+
+<!-- 部屋内HUD -->
+<div id="hud" class="hidden">
+  <div class="topbar">
+    <div class="room">ROOM <b id="roomCode">----</b> <span id="hostMark" class="hidden" title="ホスト">👑</span>
+      <button id="copyBtn" class="mini">招待URL</button></div>
+    <div class="chips"><span class="coin"></span><b id="myChips">0</b></div>
+    <div class="tables">
+      <button data-go="lobby" class="tab">ロビー</button>
+      <button data-go="bac" class="tab">バカラ</button>
+      <button data-go="chin" class="tab">チンチロ</button>
+      <button data-go="rou" class="tab">ルーレット</button>
+      <button id="leaveBtn" class="tab exit">退室</button>
+    </div>
+  </div>
+  <div id="playerList" class="plist"></div>
+
+  <!-- バカラ -->
+  <div id="bacPanel" class="panel hidden">
+    <div class="status"><span id="bacStatus"></span><span id="bacTimer" class="timer"></span></div>
+    <div id="bacScore" class="score hidden"></div>
+    <div id="sqCtrl" class="sq hidden">
+      <div>カードの<b>辺や角</b>をドラッグして絞ろう！ めくりきると公開</div>
+      <button id="bacOpen" class="btn">一気にOPEN</button>
+    </div>
+    <div id="bacBetBox" class="betbox">
+      <div id="bacChips" class="chipsel">
+        <button data-v="10" class="c10">10</button><button data-v="50" class="c50">50</button><button data-v="100" class="c100 sel">100</button><button data-v="500" class="c500">500</button><button data-v="1000" class="c1000">1K</button><button data-v="5000" class="c5000">5K</button>
+      </div>
+      <div class="areas">
+        <button id="betP" class="area p">PLAYER<small>1:1</small><span class="amt">—</span></button>
+        <button id="betT" class="area t">TIE<small>8:1</small><span class="amt">—</span></button>
+        <button id="betB" class="area b">BANKER<small>0.95:1</small><span class="amt">—</span></button>
+      </div>
+      <div class="acts">
+        <button id="bacClear" class="mini">クリア</button>
+        <button id="bacRebet" class="mini">リベット</button>
+        <button id="bacReady" class="btn ready">READY</button>
+      </div>
+    </div>
+    <div id="bacRoad" class="road"></div>
+  </div>
+
+  <!-- チンチロ -->
+  <div id="chinPanel" class="panel hidden">
+    <div class="status"><span id="chinStatus"></span><span id="chinTimer" class="timer"></span></div>
+    <div id="chinParent" class="parent"></div>
+    <div id="chinRollBox" class="rollbox hidden">
+      <div class="gauge"><div id="chinGaugeBar"></div><span>強</span></div>
+      <div class="hint">強く振るほどよく転がる…が、ションベンの危険も！</div>
+      <button id="chinRollBtn" class="btn gold big">振る！</button>
+    </div>
+    <div id="chinBetBox" class="betbox">
+      <div class="mybet">賭け額 <b id="chinMyBet">0</b></div>
+      <div id="chinChips" class="chipsel">
+        <button data-v="10" class="c10">+10</button><button data-v="50" class="c50">+50</button><button data-v="100" class="c100">+100</button><button data-v="500" class="c500">+500</button><button data-v="1000" class="c1000">+1K</button><button data-v="5000" class="c5000">+5K</button>
+      </div>
+      <div class="acts">
+        <button id="chinClear" class="mini">クリア</button>
+        <button id="chinReady" class="btn ready">READY</button>
+      </div>
+    </div>
+    <div id="chinHands" class="hands"></div>
+  </div>
+
+  <!-- ルーレット -->
+  <div id="rouPanel" class="panel hidden">
+    <div class="status"><span id="rouStatus"></span><span id="rouTimer" class="timer"></span></div>
+    <div id="rouHist" class="rhist"></div>
+    <div id="rouBetBox" class="betbox">
+      <div class="rboard-wrap"><div id="rouBoard" class="rboard"></div></div>
+      <div class="racts">
+        <div id="rouChips" class="chipsel">
+          <button data-v="10" class="c10">10</button><button data-v="50" class="c50">50</button><button data-v="100" class="c100 sel">100</button><button data-v="500" class="c500">500</button><button data-v="1000" class="c1000">1K</button><button data-v="5000" class="c5000">5K</button>
+        </div>
+        <div class="acts">
+          <span class="rtotal">BET <b id="rouMyTotal">0</b></span>
+          <button id="rouClear" class="mini">クリア</button>
+          <button id="rouRebet" class="mini">リベット</button>
+          <button id="rouReady" class="btn ready">READY</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="banner" class="banner"></div>
+<div id="toasts"></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
