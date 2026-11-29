@@ -30,6 +30,17 @@ export class Scene3D {
     this.bac = this.buildBaccaratTable();
     this.chin = this.buildChinchiroTable();
     this.rou = this.buildRouletteTable();
+    // 歩行用：障害物と各テーブルの近接判定
+    this.obstacles = [
+      { x: BAC_POS.x, z: BAC_POS.z - 0.2, r: 2.35 },
+      { x: CHIN_POS.x, z: CHIN_POS.z, r: 2.0 },
+      { box: [ROU_POS.x - 1.6, ROU_POS.z - 1.3, ROU_POS.x + 2.1, ROU_POS.z + 1.4] },
+    ];
+    this.spots = {
+      bac: { x: BAC_POS.x, z: BAC_POS.z, r: 3.4, stand: [BAC_POS.x, BAC_POS.z + 2.9], name: 'バカラ' },
+      chin: { x: CHIN_POS.x, z: CHIN_POS.z, r: 3.1, stand: [CHIN_POS.x, CHIN_POS.z + 2.6], name: 'チンチロ' },
+      rou: { x: ROU_POS.x + 0.2, z: ROU_POS.z, r: 3.3, stand: [ROU_POS.x, ROU_POS.z + 2.4], name: 'ルーレット' },
+    };
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
@@ -44,16 +55,23 @@ export class Scene3D {
 
   // ---------- カメラ ----------
   moveCamera(pos, look, dur = 1.2) {
-    this.orbit = false;
+    this.orbit = false; this.follow = null;
     this.camFrom = { p: this.camPos.clone(), l: this.camLook.clone() };
     this.camTo = { p: pos.clone(), l: look.clone() };
     this.camT = 0; this.camDur = dur;
   }
-  startOrbit() { this.orbit = true; }
+  startOrbit() { this.orbit = true; this.follow = null; }
+  setFollow(fn) { this.orbit = false; this.follow = fn; }
 
   frame() {
     const dt = Math.min(0.05, this.clock.getDelta());
-    if (this.orbit) {
+    for (const fn of this.updaters) fn(dt);
+    if (this.follow) {
+      // 追従カメラ（歩行・ボール追尾など）
+      const f = this.follow(dt);
+      if (f.snap) { this.camPos.copy(f.pos); this.camLook.copy(f.look); }
+      else { const k = 1 - Math.exp(-dt * (f.speed || 4)); this.camPos.lerp(f.pos, k); this.camLook.lerp(f.look, k); }
+    } else if (this.orbit) {
       this.orbitT += dt * 0.08;
       this.camPos.set(Math.cos(this.orbitT) * 7.5, 3.4, Math.sin(this.orbitT) * 7.5);
       this.camLook.set(0, 0.9, 0);
@@ -66,9 +84,10 @@ export class Scene3D {
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
     // 首振り（マウス位置で少しだけ視線をずらす）
-    this.camera.rotateY(-this.lookOffset.x * 0.12);
-    this.camera.rotateX(-this.lookOffset.y * 0.08);
-    for (const fn of this.updaters) fn(dt);
+    if (!this.follow) {
+      this.camera.rotateY(-this.lookOffset.x * 0.12);
+      this.camera.rotateX(-this.lookOffset.y * 0.08);
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -323,7 +342,7 @@ export function makeLabel(text, sub = '') {
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96;
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-  sp.scale.set(0.6, 0.225, 1); sp.renderOrder = 10;
+  sp.scale.set(0.44, 0.165, 1); sp.renderOrder = 10;
   sp.userData.draw = (t, s) => {
     const g = cv.getContext('2d'); g.clearRect(0, 0, 256, 96);
     g.fillStyle = 'rgba(0,0,0,0.55)'; g.beginPath(); g.roundRect(8, 6, 240, s ? 84 : 52, 12); g.fill();

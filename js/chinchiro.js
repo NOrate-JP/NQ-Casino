@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { now, dbUpdate, dbSet, dbTx, dbRemove } from './net.js';
 import { simulateThrow, decodeFrames, FPS, BOWL } from './dice-physics.js';
 import { TABLE_Y, makeChipStack } from './scene.js';
+import { CpuPlanner, cpuBetAmount } from './cpu.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { sfxDice, sfxChip, sfxWin, sfxLose, sfxTick } from './audio.js';
 
@@ -24,9 +25,9 @@ export function evalHand(faces, out) {
 }
 // 子1人あたりの精算倍率（子から見た +勝ち/−負け）
 // 全員が振り終わってから、役の強い方が勝ち。倍率は勝った側の役（ヒフミで負けた側は最低2倍払い）
-function settleMult(P, C) {
+function settleMult(P, C, parentWinsTie = false) {
   if (!P || !C) return 0;
-  if (C.rank === P.rank) return 0;                       // ワカレ
+  if (C.rank === P.rank && !parentWinsTie) return 0;      // ワカレ（親がハウスの時）
   if (C.rank > P.rank) return Math.max(C.mult > 0 ? C.mult : 1, P.k === 'hifumi' ? 2 : 1);
   return -Math.max(P.mult > 0 ? P.mult : 1, C.k === 'hifumi' ? 2 : 1);
 }
@@ -120,7 +121,7 @@ export class Chinchiro {
     const seated = this.app.seatedAt('chin');
     if (!st.phase) return write({ phase: 'betting', round: 1, parent: this.decideParent(null), deadline: seated.length ? t + BET_MS : 0 });
     if (st.phase === 'betting') {
-      if (!seated.length) { if (st.deadline) write({ deadline: 0 }); return; }
+      if (!seated.length || !this.app.humansAt('chin')) { if (st.deadline) write({ deadline: 0 }); return; }
       if (st.parent !== 'house' && (!seated.includes(st.parent) || this.app.settings.chinParent !== 'rotate')) return write({ parent: this.decideParent(st.parent), bets: null, ready: null });
       if (st.parent === 'house' && this.app.settings.chinParent === 'rotate' && seated.length >= 2) return write({ parent: this.decideParent(null), bets: null, ready: null });
       if (!st.deadline) return write({ deadline: t + BET_MS });
@@ -140,7 +141,7 @@ export class Chinchiro {
       const roller = st.order[st.turn], key = `${st.round}-${st.turn}-${st.tries}`;
       const roll = st.roll;
       if (!roll || roll.key !== key) {
-        if (roller === 'house') { if (t >= st.turnStart + HOUSE_DELAY) { this.lock = { sig, at: performance.now() }; this.throwDice('house', 0.35 + Math.random() * 0.4); } }
+        if (roller === 'house' || this.app.isCpu(roller)) { if (t >= st.turnStart + HOUSE_DELAY + (roller === 'house' ? 0 : Math.random() * 600)) { this.lock = { sig, at: performance.now() }; this.throwDice(roller, 0.3 + Math.random() * 0.45); } }
         else if (t >= st.turnDeadline || !this.app.players[roller]?.online || this.app.players[roller]?.table !== 'chin') { this.lock = { sig, at: performance.now() }; this.throwDice(roller, 0.5); }
         return;
       }
@@ -161,7 +162,7 @@ export class Chinchiro {
     const lines = []; let parentDelta = 0;
     for (const u of st.order.filter((x) => x !== st.parent)) {
       const bet = st.bets?.[u] || 0;
-      const m = settleMult(P, hands[u]);
+      const m = settleMult(P, hands[u], st.parent !== 'house');   // プレイヤーが親なら同じ強さは親の勝ち
       const d = bet * m;
       lines.push({ u, d, label: hands[u]?.label || '—' });
       parentDelta -= d;
@@ -204,7 +205,31 @@ export class Chinchiro {
         if (delta > 0) sfxWin(delta >= bet * 3); else if (delta < 0) sfxLose();
       }
     }
-    this.app.refreshCamera();
+    this.app.renderTableInfo(); this.app.syncAvatars();
+  }
+  // ---- 他プレイヤー表示用 ----
+  betTotal(u) { return this.st.bets?.[u] || 0; }
+  betSummary(u) {
+    const st = this.st;
+    if (st.parent === u) return '<b class="t">親</b>' + (st.hands?.[u] ? ` ${st.hands[u].label}` : '');
+    const b = st.bets?.[u];
+    if (!b) return '';
+    return `<b>${b.toLocaleString()}</b>` + (st.hands?.[u] ? ` ${st.hands[u].label}` : '');
+  }
+  isBusy(u) { return this.st.phase === 'roll' && ((this.st.order || []).includes(u)); }
+  // ---- CPU ----
+  cpuTick() {
+    const st = this.st;
+    if (st.phase !== 'betting' || !st.deadline) return;
+    this.cpu = this.cpu || new CpuPlanner();
+    this.cpu.reset(st.round);
+    for (const u of this.app.cpusAt('chin')) {
+      if (u === st.parent || st.ready?.[u] || !this.cpu.due(u, 1.2, Math.min(8, (st.deadline - now()) / 1000 - 1))) continue;
+      this.cpu.finish(u);
+      const chips = this.app.players[u]?.chips || 0;
+      const amt = Math.random() < 0.1 ? 0 : cpuBetAmount(chips);
+      (amt ? dbTx(`${this.base}/bets/${u}`, (x) => (x || 0) + amt) : Promise.resolve()).then(() => dbSet(`${this.base}/ready/${u}`, true));
+    }
   }
   syncStacks() {
     const bets = this.st.bets || {};
@@ -321,6 +346,7 @@ export class Chinchiro {
       const r = st.order[st.turn];
       msg = `${name(r)} の番（${st.tries + 1}投目）${r === st.parent ? '［親］' : ''}`;
     } else if (st.phase === 'result') msg = `結果（親：${st.result?.plabel || ''}）`;
+    if (st.parent && st.parent !== 'house' && st.phase !== 'result') msg += '　※同じ強さは親の勝ち';
     document.getElementById('chinStatus').textContent = msg;
     document.getElementById('chinRollBox').classList.toggle('hidden', !this.myTurn());
     // 役一覧 / 結果

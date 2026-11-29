@@ -52,15 +52,40 @@
     <div class="room">ROOM <b id="roomCode">----</b> <span id="hostMark" class="hidden" title="ホスト">👑</span>
       <button id="copyBtn" class="mini">招待URL</button></div>
     <div class="chips"><span class="coin"></span><b id="myChips">0</b></div>
+    <div class="where" id="whereLabel">カジノフロア</div>
     <div class="tables">
-      <button data-go="lobby" class="tab">ロビー</button>
-      <button data-go="bac" class="tab">バカラ</button>
-      <button data-go="chin" class="tab">チンチロ</button>
-      <button data-go="rou" class="tab">ルーレット</button>
+      <button id="standBtn" class="tab hidden">席を立つ</button>
+      <button id="cpuBtn" class="tab hidden">🤖 CPU</button>
       <button id="leaveBtn" class="tab exit">退室</button>
     </div>
   </div>
   <div id="playerList" class="plist"></div>
+  <div id="tableInfo" class="tinfo hidden"></div>
+
+  <!-- 歩行 -->
+  <div id="walkHelp" class="walkhelp hidden">WASD / 矢印で移動・ドラッグで視点・Shiftで早歩き　テーブルに近づくと参加できます</div>
+  <div id="nearPrompt" class="near hidden">
+    <div class="nt"><b id="nearName"></b> <span id="nearInfo"></span></div>
+    <button id="nearPlay" class="btn gold">着席して参加 <small>[E]</small></button>
+    <button id="nearWatch" class="btn">観戦 <small>[F]</small></button>
+  </div>
+  <div id="joy" class="joy hidden"><div id="joyKnob"></div></div>
+
+  <!-- CPU -->
+  <div id="cpuModal" class="modal hidden">
+    <h3>CPUプレイヤー</h3>
+    <label>テーブル
+      <select id="cpuTable"><option value="bac">バカラ</option><option value="chin">チンチロ</option><option value="rou">ルーレット</option></select>
+    </label>
+    <label>人数 <input id="cpuCount" type="number" min="1" max="7" value="3"></label>
+    <div class="acts">
+      <button id="cpuAdd" class="btn gold">追加</button>
+      <button id="cpuRemove" class="mini">このテーブルのCPUを削除</button>
+      <button id="cpuRemoveAll" class="mini">全CPU削除</button>
+      <button id="cpuClose" class="mini">閉じる</button>
+    </div>
+    <div class="hint">CPUはホストの画面が代わりに操作します（人のいないテーブルは進行しません）</div>
+  </div>
 
   <!-- バカラ -->
   <div id="bacPanel" class="panel hidden">
@@ -68,6 +93,7 @@
     <div id="bacScore" class="score hidden"></div>
     <div id="sqCtrl" class="sq hidden">
       <div>カードの<b>辺や角</b>をドラッグして絞ろう！ めくりきると公開</div>
+      <button id="bacRotate" class="btn">⟳ 90°回転 <small>[R/右クリック]</small></button>
       <button id="bacOpen" class="btn">一気にOPEN</button>
     </div>
     <div id="bacBetBox" class="betbox">
@@ -94,7 +120,7 @@
     <div id="chinParent" class="parent"></div>
     <div id="chinRollBox" class="rollbox hidden">
       <div class="gauge"><div id="chinGaugeBar"></div><span>強</span></div>
-      <div class="hint">強く振るほどよく転がる…が、ションベンの危険も！</div>
+      <div class="hint">強く振るほどよく転がる…が、ゲージ最大付近はションベンの危険！</div>
       <button id="chinRollBtn" class="btn gold big">振る！</button>
     </div>
     <div id="chinBetBox" class="betbox">

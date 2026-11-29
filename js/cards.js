@@ -132,6 +132,14 @@ export class PeelCard {
     this.amount = 0; this.target = 0;       // 絞り量 0..1
     this.dir = new THREE.Vector2(1, 0);
     this.faceUp = false; this.flipT = 0; this.flipping = false;
+    this.baseRot = 0; this.quarter = 0; this.rotTarget = 0;
+  }
+  // 卓上で90度ずつ回転（絞りの向きを変える）
+  setBaseRot(r) { this.baseRot = r; this.rotTarget = r + this.quarter * Math.PI / 2; this.mesh.rotation.y = this.rotTarget; }
+  setRot(q) {
+    if (q === this.quarter) return;
+    this.quarter = q; this.rotTarget = this.baseRot + q * Math.PI / 2;
+    this.target = 0; this._pending = null;
   }
   setCard(c, masked = false) { this.card = c; this.uniforms.mapFace.value = faceTexture(c, masked); }
   extent(d = this.dir) { return Math.abs(d.x) * CARD_W / 2 + Math.abs(d.y) * CARD_H / 2; }
@@ -156,6 +164,12 @@ export class PeelCard {
   }
   update(dt) {
     if (this.baseY === undefined) this.baseY = this.mesh.position.y;
+    const dr = this.rotTarget - this.mesh.rotation.y;
+    if (Math.abs(dr) > 0.002) {
+      this.mesh.rotation.y += dr * (1 - Math.exp(-dt * 12));
+      this.mesh.position.y = this.baseY + Math.min(0.02, Math.abs(dr) * 0.02);
+      this.target = 0;
+    } else if (!this.flipping && Math.abs(dr) > 0) { this.mesh.rotation.y = this.rotTarget; this.mesh.position.y = this.baseY; }
     const k = 1 - Math.exp(-dt * 14);
     this.amount += (this.target - this.amount) * k;
     if (this._pending && this.amount < 0.02) { this.dir.copy(this._pending.d); this.target = this._pending.a; this._pending = null; }

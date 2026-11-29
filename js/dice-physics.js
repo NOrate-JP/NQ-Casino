@@ -54,7 +54,7 @@ function buildWorld() {
   const mBowl = new CANNON.Material('bowl');
   const mDie = new CANNON.Material('die');
   const mTable = new CANNON.Material('table');
-  world.addContactMaterial(new CANNON.ContactMaterial(mBowl, mDie, { friction: 0.03, restitution: 0.32 }));
+  world.addContactMaterial(new CANNON.ContactMaterial(mBowl, mDie, { friction: 0.09, restitution: 0.3 }));
   world.addContactMaterial(new CANNON.ContactMaterial(mDie, mDie, { friction: 0.08, restitution: 0.3 }));
   world.addContactMaterial(new CANNON.ContactMaterial(mTable, mDie, { friction: 0.5, restitution: 0.2 }));
 
@@ -65,8 +65,9 @@ function buildWorld() {
   world.addBody(table);
 
   const bowl = new CANNON.Body({ mass: 0, material: mBowl });
-  bowl.addShape(new CANNON.Cylinder(BOWL.bottomR + 0.4, BOWL.bottomR + 0.4, 0.5, 16), new CANNON.Vec3(0, -0.25, 0));
-  const N = 28, th = 0.5;
+  // 底は平らな箱（円柱より接触が安定する）
+  bowl.addShape(new CANNON.Box(new CANNON.Vec3(BOWL.bottomR + 0.5, 0.5, BOWL.bottomR + 0.5)), new CANNON.Vec3(0, -0.5, 0));
+  const N = 40, th = 0.6;
   const P = BOWL.profile;
   for (let k = 0; k < P.length - 1; k++) {
     const [r1, y1] = P[k], [r2, y2] = P[k + 1];
@@ -123,12 +124,14 @@ export function simulateThrow(power = 0.5, fromAngle = Math.random() * Math.PI *
     const side = (i - 1) * 1.35;
     d.position.set(sx * 4.4 - sz * side + (Math.random() - 0.5) * 0.3, 5.4 + i * 0.35, sz * 4.4 + sx * side + (Math.random() - 0.5) * 0.3);
     d.quaternion.setFromEuler(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
-    const spd = 6 + power * 22 + Math.random() * 2;
+    const spd = 6 + power * 19 + Math.random() * 2;
     const spread = (Math.random() - 0.5) * 0.7;
     const dx = -sx * Math.cos(spread) + sz * Math.sin(spread);
     const dz = -sz * Math.cos(spread) - sx * Math.sin(spread);
     d.velocity.set(dx * spd, -3 - Math.random() * 2 + power * power * 9, dz * spd);
-    d.angularVelocity.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16);
+    // 進行方向に転がる回転 + ランダム回転（しっかり転がるように）
+    const roll = spd * 1.6;
+    d.angularVelocity.set(dz * roll + (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 10, -dx * roll + (Math.random() - 0.5) * 14);
   });
 
   const events = [];
@@ -148,8 +151,28 @@ export function simulateThrow(power = 0.5, fromAngle = Math.random() * Math.PI *
   const SUB = 8, dt = 1 / (FPS * SUB);
   let stillFrames = 0, f = 0;
   const maxFrames = FPS * 7;
+  // エネルギー監視：他のサイコロに当たっていないのに急に跳ねる（接触の不具合）を抑える
+  const G = 55;
+  const energy = (d) => 0.5 * d.velocity.lengthSquared() + d.angularVelocity.lengthSquared() / 12 + G * d.position.y;
+  const prevE = dice.map(energy);
+  const clampEnergy = () => {
+    const touching = new Set();
+    for (const c of world.contacts) {
+      const a = dice.indexOf(c.bi), b = dice.indexOf(c.bj);
+      if (a >= 0 && b >= 0) { touching.add(a); touching.add(b); }
+    }
+    dice.forEach((d, i) => {
+      const e = energy(d);
+      if (!touching.has(i) && e > prevE[i] + 0.3) {
+        const ke = e - G * d.position.y, allow = Math.max(0, prevE[i] - G * d.position.y);
+        const k = ke > 1e-6 ? Math.sqrt(allow / ke) : 0;
+        d.velocity.scale(k, d.velocity); d.angularVelocity.scale(k, d.angularVelocity);
+        prevE[i] = energy(d);
+      } else prevE[i] = Math.max(e, touching.has(i) ? e : 0) || e;
+    });
+  };
   for (f = 0; f < maxFrames; f++) {
-    for (let s = 0; s < SUB; s++) { world.step(dt); t += dt; }
+    for (let s = 0; s < SUB; s++) { world.step(dt); t += dt; clampEnergy(); }
     for (const d of dice) {
       frames.push(
         Math.round(d.position.x * 1000), Math.round(d.position.y * 1000), Math.round(d.position.z * 1000),

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { now, dbUpdate, dbSet, dbTx, dbRemove } from './net.js';
 import { PeelCard, CARD_W, CARD_H, bacValue } from './cards.js';
 import { TABLE_Y, makeChipStack } from './scene.js';
+import { CpuPlanner, cpuBetAmount, rand } from './cpu.js';
 import { sfxChip, sfxFlip, sfxWin, sfxLose, sfxHeart, sfxTick } from './audio.js';
 
 const BET_MS = 20000, DEAL_MS = 1500, SQUEEZE_MS = 30000, AUTO_MS = 1100, STEP_PAUSE = 1300, RESULT_MS = 6500;
@@ -81,7 +82,7 @@ export class Baccarat {
     if (!st.phase) return write({ phase: 'betting', round: 1, deadline: seated.length ? t + BET_MS : 0 });
     switch (st.phase) {
       case 'betting': {
-        if (!seated.length) { if (st.deadline) write({ deadline: 0 }); return; }
+        if (!seated.length || !this.app.humansAt('bac')) { if (st.deadline) write({ deadline: 0 }); return; }
         if (!st.deadline) return write({ deadline: t + BET_MS });
         const bets = st.bets || {};
         const anyBet = Object.values(bets).some((b) => betTotal(b) > 0);
@@ -187,7 +188,51 @@ export class Baccarat {
         if (my > 0) sfxWin(my > 5000); else if (my < 0) sfxLose();
       }
     }
-    this.app.refreshCamera();
+    this.app.renderTableInfo(); this.app.syncAvatars();
+  }
+  // ---- 他プレイヤー表示用 ----
+  betTotal(u) { return betTotal(this.st.bets?.[u]); }
+  betSummary(u) {
+    const b = this.st.bets?.[u]; if (!b) return '';
+    const f = (k, l) => (b[k] ? `<b class="${k}">${l} ${b[k].toLocaleString()}</b>` : '');
+    const sq = this.st.squeezer && Object.entries(this.st.squeezer).filter(([, v]) => v === u).map(([k]) => (k === 'p' ? 'P' : 'B')).join('');
+    return f('p', 'P') + f('b', 'B') + f('t', 'T') + (sq ? ` <span class="sqm">絞り${sq}</span>` : '');
+  }
+  isBusy(u) { return this.st.phase !== 'betting' && this.betTotal(u) > 0; }
+
+  // ---- CPU（ホストが操作） ----
+  cpuTick() {
+    const st = this.st;
+    this.cpu = this.cpu || new CpuPlanner();
+    this.cpu.reset(st.round);
+    if (st.phase === 'betting' && st.deadline) {
+      for (const u of this.app.cpusAt('bac')) {
+        if (st.ready?.[u] || !this.cpu.due(u, 1.2, Math.min(9, (st.deadline - now()) / 1000 - 1))) continue;
+        this.cpu.finish(u); this.cpuBet(u);
+      }
+    }
+    if (st.phase === 'squeeze' && st.steps) {
+      const s = st.steps[st.step], sq = st.squeezer?.[s.side], slot = s.slots[0];
+      if (s.auto || !sq || !this.app.isCpu(sq) || st.rev?.[slot]) return;
+      const key = `${st.round}-${st.step}`;
+      if (!this.cpuSq || this.cpuSq.key !== key) this.cpuSq = { key, a: -0.25, r: 0, dir: [[1, 0], [0, 1], [0.58, 0.81], [-0.58, 0.81]][Math.floor(Math.random() * 4)] };
+      const c = this.cpuSq;
+      if (c.a > 0.15 && c.r === 0 && Math.random() < 0.08) { c.r = 1; c.a = 0; }  // ときどき90度回す
+      c.a += rand(0.02, 0.07);
+      if (c.a <= 0) return;
+      if (c.a >= REVEAL_AT) { dbSet(`${this.base}/rev/${slot}`, true); return; }
+      dbSet(`${this.base}/peel/${slot}`, { x: c.dir[0], z: c.dir[1], a: +c.a.toFixed(3), r: c.r });
+    }
+  }
+  async cpuBet(u) {
+    const chips = this.app.players[u]?.chips || 0;
+    const amt = Math.random() < 0.1 ? 0 : cpuBetAmount(chips);
+    if (amt) {
+      const r = Math.random(), side = r < 0.46 ? 'p' : r < 0.92 ? 'b' : 't';
+      const v = side === 't' ? Math.max(10, Math.round(amt / 5 / 10) * 10) : amt;
+      if (await this.app.spendFor(u, v)) await dbTx(`${this.base}/bets/${u}/${side}`, (x) => (x || 0) + v);
+    }
+    dbSet(`${this.base}/ready/${u}`, true);
   }
   clearCards() {
     for (const c of Object.values(this.cards)) { this.T.grp.remove(c.mesh); }
@@ -216,7 +261,7 @@ export class Baccarat {
       if (!c) {
         c = new PeelCard(cardId); c.slot = slot;
         const sp = slotPos(this.T, slot);
-        c.mesh.rotation.y = sp.rot;
+        c.setBaseRot(sp.rot);
         const to = new THREE.Vector3(sp.x, TABLE_Y + 0.036, sp.z);
         c.baseY = to.y;
         const animate = fresh || (st.phase === 'squeeze' && st.step === si && !rev[slot]);
@@ -236,7 +281,7 @@ export class Baccarat {
         else { c.flip(); sfxFlip(); }
       }
       const pe = st.peel?.[slot];
-      if (pe && !rev[slot] && !(this.drag && this.drag.slot === slot)) c.setPeel(pe.x, pe.z, pe.a);
+      if (pe && !rev[slot] && !(this.drag && this.drag.slot === slot)) { c.setRot(pe.r || 0); c.setPeel(pe.x, pe.z, pe.a); }
     }
   }
   syncStacks() {
@@ -320,8 +365,10 @@ export class Baccarat {
   bindPointer() {
     const cv = this.s3.canvas;
     const toNdc = (e) => new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    cv.addEventListener('contextmenu', (e) => { if (this.app.myTable === 'bac' && this.myActiveCard()) { e.preventDefault(); this.rotateMine(); } });
+    window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'r' && this.app.myTable === 'bac' && document.activeElement?.tagName !== 'INPUT') this.rotateMine(); });
     cv.addEventListener('pointerdown', (e) => {
-      if (this.app.myTable !== 'bac') return;
+      if (this.app.myTable !== 'bac' || e.button === 2) return;
       this.ray.setFromCamera(toNdc(e), this.s3.camera);
       const meshes = Object.values(this.cards).filter((c) => this.canSqueeze(c.slot)).map((c) => c.mesh);
       const hit = this.ray.intersectObjects(meshes, false)[0];
@@ -350,7 +397,7 @@ export class Baccarat {
       const t = performance.now();
       if (t - this.lastPeelSend > 70) {
         this.lastPeelSend = t;
-        dbSet(`${this.base}/peel/${c.slot}`, { x: +c.dir.x.toFixed(3), z: +c.dir.y.toFixed(3), a: +a.toFixed(3) });
+        dbSet(`${this.base}/peel/${c.slot}`, { x: +c.dir.x.toFixed(3), z: +c.dir.y.toFixed(3), a: +a.toFixed(3), r: c.quarter });
       }
       if (a >= REVEAL_AT) {
         dbSet(`${this.base}/rev/${c.slot}`, true);
@@ -360,11 +407,25 @@ export class Baccarat {
     const end = () => {
       if (!this.drag) return;
       const c = this.drag.c;
-      dbSet(`${this.base}/peel/${c.slot}`, { x: +c.dir.x.toFixed(3), z: +c.dir.y.toFixed(3), a: +c.target.toFixed(3) });
+      dbSet(`${this.base}/peel/${c.slot}`, { x: +c.dir.x.toFixed(3), z: +c.dir.y.toFixed(3), a: +c.target.toFixed(3), r: c.quarter });
       this.drag = null;
     };
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', end);
+  }
+  myActiveCard() {
+    const st = this.st;
+    if (st.phase !== 'squeeze' || !st.steps) return null;
+    const s = st.steps[st.step];
+    const slot = s.slots.find((k) => this.canSqueeze(k));
+    return slot ? this.cards[slot] : null;
+  }
+  rotateMine() {
+    const c = this.myActiveCard();
+    if (!c) return;
+    this.drag = null;
+    c.setRot(c.quarter + 1);
+    dbSet(`${this.base}/peel/${c.slot}`, { x: +c.dir.x.toFixed(3), z: +c.dir.y.toFixed(3), a: 0, r: c.quarter });
   }
   openAll() {
     const st = this.st;
@@ -421,6 +482,7 @@ export class Baccarat {
     document.getElementById('bacRebet').onclick = () => this.rebet();
     document.getElementById('bacReady').onclick = () => dbSet(`${this.base}/ready/${this.app.uid}`, true);
     document.getElementById('bacOpen').onclick = () => this.openAll();
+    document.getElementById('bacRotate').onclick = () => this.rotateMine();
   }
   renderPanel() {
     const st = this.st, me = this.app.uid;

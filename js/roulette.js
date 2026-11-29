@@ -3,8 +3,11 @@ import * as THREE from 'three';
 import { now, dbUpdate, dbSet, dbTx, dbRemove } from './net.js';
 import { TABLE_Y, colorFromId } from './scene.js';
 import { sfxChip, sfxWin, sfxLose, sfxTick, sfxDice } from './audio.js';
+import { CpuPlanner, cpuBetAmount, pick } from './cpu.js';
 
-const BET_MS = 25000, SPIN_T = 8.0, SPIN_LEAD = 400, AFTER_SPIN = 1600, RESULT_MS = 6500;
+const BET_MS = 25000, SPIN_T = 8.0, SPIN_LEAD = 400, AFTER_SPIN = 5200, RESULT_MS = 6000;
+// 演出タイムライン（スピン開始からの秒）
+const T_ZOOM = SPIN_T * 0.55, T_NUMBER = SPIN_T + 0.5, T_LAYOUT = SPIN_T + 2.0;
 export const WHEEL = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
 const RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
 export const numColor = (n) => (n === 0 ? 'g' : RED.has(n) ? 'r' : 'k');
@@ -152,6 +155,20 @@ export class Roulette {
     }
     const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 10, 8), new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x404040 }));
     ball.castShadow = true; base.add(ball); this.ball = ball;
+    // 自分が賭けた番号のポケットを光らせる
+    this.pocketGlow = {};
+    const gm = new THREE.MeshBasicMaterial({ color: 0xfff2a0, transparent: true, opacity: 0.6, depthWrite: false });
+    this.glowMat = gm;
+    for (let i = 0; i < 37; i++) {
+      const a = i * SECT;
+      const geo = new THREE.RingGeometry(0.6 * R, 0.84 * R, 4, 1, -a - SECT / 2, SECT);
+      geo.rotateX(-Math.PI / 2);
+      const m = new THREE.Mesh(geo, gm); m.position.y = HEAD_Y + 0.003; m.visible = false; m.renderOrder = 5;
+      head.add(m); this.pocketGlow[WHEEL[i]] = m;
+    }
+    // 当たりエリアの発光（レイアウト上）
+    this.winGlow = new THREE.Group(); this.T.grp.add(this.winGlow);
+    this.winMat = new THREE.MeshBasicMaterial({ color: 0xfff0a0, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false });
     ball.position.set(TRACK_R, TRACK_Y, 0);
   }
 
@@ -164,7 +181,7 @@ export class Roulette {
     const seated = this.app.seatedAt('rou');
     if (!st.phase) return write({ phase: 'betting', round: 1, deadline: seated.length ? t + BET_MS : 0 });
     if (st.phase === 'betting') {
-      if (!seated.length) { if (st.deadline) write({ deadline: 0 }); return; }
+      if (!seated.length || !this.app.humansAt('rou')) { if (st.deadline) write({ deadline: 0 }); return; }
       if (!st.deadline) return write({ deadline: t + BET_MS });
       const anyBet = Object.values(st.bets || {}).some((b) => Object.values(b).some((v) => v > 0));
       const allReady = anyBet && seated.every((u) => st.ready?.[u]);
@@ -209,13 +226,85 @@ export class Roulette {
         this.resultShown = st.round;
         if (this.app.myTable === 'rou') {
           const r = st.result.res, my = st.result.nets?.[this.app.uid];
-          const cls = { r: 'b', k: 'k', g: 't' }[numColor(r)];
-          this.app.banner(`${r} ${{ r: 'RED', k: 'BLACK', g: 'ZERO' }[numColor(r)]}` + (my !== undefined ? `<small>${my >= 0 ? '+' : ''}${my.toLocaleString()}</small>` : ''), cls, 3500);
-          if (my > 0) sfxWin(my > 3000); else if (my < 0) sfxLose();
+          if (my !== undefined) {
+            this.app.banner(`${my > 0 ? 'WIN' : my < 0 ? 'LOSE' : 'PUSH'}<small>${r}  ${my >= 0 ? '+' : ''}${my.toLocaleString()}</small>`, my > 0 ? 'p' : my < 0 ? 'b' : 't', 3500);
+            if (my > 0) sfxWin(my > 3000); else if (my < 0) sfxLose();
+          }
         }
       }
     }
-    this.app.refreshCamera();
+    if (st.phase === 'betting') { this.winGlow.clear(); this.winShownFor = null; this.numShownFor = null; }
+    this.updatePocketGlow();
+    this.app.renderTableInfo(); this.app.syncAvatars();
+  }
+  // ---- 他プレイヤー表示用 ----
+  betTotal(u) { return Object.values(this.st.bets?.[u] || {}).reduce((a, v) => a + v, 0); }
+  betSummary(u) {
+    const b = this.st.bets?.[u]; if (!b) return '';
+    const label = (k) => {
+      const z = ZMAP[k];
+      if (k.startsWith('n')) return k.slice(1);
+      if (z.kind === 'edge') return z.nums.join('-');
+      return { low: '1-18', high: '19-36', even: 'EVEN', odd: 'ODD', red: '赤', black: '黒', d1: '1st12', d2: '2nd12', d3: '3rd12', col1: '列1', col2: '列2', col3: '列3' }[k] || k;
+    };
+    const items = Object.entries(b).sort((x, y) => y[1] - x[1]);
+    const shown = items.slice(0, 4).map(([k, v]) => `${label(k)}:${v.toLocaleString()}`).join(' ');
+    return `<b>計 ${this.betTotal(u).toLocaleString()}</b> ${shown}${items.length > 4 ? ` 他${items.length - 4}` : ''}`;
+  }
+  isBusy(u) { return this.st.phase !== 'betting' && this.betTotal(u) > 0; }
+  myNums() {
+    const set = new Set();
+    for (const k of Object.keys(this.st.bets?.[this.app.uid] || {})) ZMAP[k]?.nums.forEach((n) => set.add(n));
+    return set;
+  }
+  updatePocketGlow() {
+    const nums = this.myNums();
+    for (const [n, m] of Object.entries(this.pocketGlow)) m.visible = nums.has(+n);
+  }
+  showWinAreas(res) {
+    this.winGlow.clear();
+    const allBets = {};
+    for (const b of Object.values(this.st.bets || {})) for (const [k, v] of Object.entries(b)) allBets[k] = (allBets[k] || 0) + v;
+    for (const z of ZONES) {
+      if (!z.nums.includes(res)) continue;
+      if (z.kind === 'cell') {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(z.w * U * 0.92, z.h * U * 0.92), this.winMat);
+        m.rotation.x = -Math.PI / 2; m.position.copy(layoutToLocal(z.x, z.y)); m.position.y += 0.002; m.renderOrder = 4;
+        this.winGlow.add(m);
+      } else if (allBets[z.key]) {
+        const m = new THREE.Mesh(new THREE.CircleGeometry(0.03, 16), this.winMat);
+        m.rotation.x = -Math.PI / 2; m.position.copy(layoutToLocal(z.x, z.y)); m.position.y += 0.003; m.renderOrder = 4;
+        this.winGlow.add(m);
+      }
+    }
+  }
+  // ---- CPU ----
+  cpuTick() {
+    const st = this.st;
+    if (st.phase !== 'betting' || !st.deadline) return;
+    this.cpu = this.cpu || new CpuPlanner();
+    this.cpu.reset(st.round);
+    for (const u of this.app.cpusAt('rou')) {
+      if (st.ready?.[u] || !this.cpu.due(u, 1.5, Math.min(10, (st.deadline - now()) / 1000 - 1))) continue;
+      this.cpu.finish(u); this.cpuBet(u);
+    }
+  }
+  async cpuBet(u) {
+    const chips = this.app.players[u]?.chips || 0;
+    const n = Math.random() < 0.1 ? 0 : 1 + Math.floor(Math.random() * 4);
+    const keys = ZONES.map((z) => z.key);
+    const outside = ['red', 'black', 'odd', 'even', 'low', 'high', 'd1', 'd2', 'd3', 'col1', 'col2', 'col3'];
+    const bets = {};
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const k = Math.random() < 0.5 ? pick(outside) : pick(keys);
+      const v = Math.max(10, Math.round(cpuBetAmount(chips) / (k.startsWith('n') || ZMAP[k].kind === 'edge' ? 4 : 1) / 10) * 10);
+      bets[k] = (bets[k] || 0) + v; total += v;
+    }
+    if (total && await this.app.spendFor(u, total)) {
+      await dbTx(`${this.base}/bets/${u}`, (cur) => { const o = { ...(cur || {}) }; for (const [k, v] of Object.entries(bets)) o[k] = (o[k] || 0) + v; return o; });
+    }
+    dbSet(`${this.base}/ready/${u}`, true);
   }
   syncStacks() {
     const bets = this.st.bets || {};
@@ -271,6 +360,22 @@ export class Roulette {
     } else if (st.last !== undefined && st.last !== null) {
       this.placeBall(pocketAngle(st.last) - phi, POCKET_R, POCKET_Y + BALL_R);
     } else this.placeBall(Math.PI / 2, TRACK_R, TRACK_Y);
+    // 演出：ポケットの発光 / 当たり番号表示 / レイアウト発光
+    const pulse = 0.5 + 0.25 * Math.sin(performance.now() / 160);
+    this.glowMat.opacity = pulse;
+    this.winMat.opacity = 0.35 + 0.35 * Math.abs(Math.sin(performance.now() / 220));
+    if (sp && (st.phase === 'spin' || st.phase === 'result')) {
+      const tt = (t - sp.at) / 1000;
+      if (tt >= T_NUMBER && this.numShownFor !== st.round) {
+        this.numShownFor = st.round;
+        if (this.app.myTable === 'rou' && st.phase === 'spin') {
+          const r = sp.res, c = numColor(r);
+          this.app.banner(`${r}<small>${{ r: 'RED', k: 'BLACK', g: 'ZERO' }[c]}</small>`, { r: 'b', k: 'k', g: 't' }[c], 1800);
+          sfxTick();
+        }
+      }
+      if (tt >= T_LAYOUT && this.winShownFor !== st.round) { this.winShownFor = st.round; this.showWinAreas(sp.res); }
+    }
     // タイマー
     if (this.app.myTable === 'rou') {
       const el = document.getElementById('rouTimer');
@@ -281,9 +386,30 @@ export class Roulette {
   placeBall(beta, r, y) { this.ball.position.set(Math.cos(beta) * r, y, Math.sin(beta) * r); }
 
   cameraWanted() {
-    const st = this.st;
-    if (st.phase !== 'spin' && st.phase !== 'result') return null;
+    const st = this.st, sp = st.spin;
+    if ((st.phase !== 'spin' && st.phase !== 'result') || !sp) return null;
+    const tt = (now() - sp.at) / 1000;
     const wb = this.T.wheelBase;
+    if (st.phase === 'result' || tt >= T_LAYOUT) {
+      // 賭けテーブル（レイアウト）を映す
+      const look = this.T.grp.localToWorld(layoutToLocal(7, 2.4));
+      const pos = this.T.grp.localToWorld(layoutToLocal(7, 2.4).add(new THREE.Vector3(0, 0.85, 0.7)));
+      return { key: 'rou-layout-' + st.round, pos, look, dur: 1.2 };
+    }
+    if (tt >= T_ZOOM) {
+      // 球が内側に落ちていくところをズームで追う
+      return {
+        key: 'rou-ball-' + st.round,
+        follow: () => {
+          const b = this.ball.getWorldPosition(new THREE.Vector3());
+          const c = wb.getWorldPosition(new THREE.Vector3());
+          const out = b.clone().sub(c).setY(0).normalize();
+          const zoom = Math.min(1, ((now() - sp.at) / 1000 - T_ZOOM) / 2);
+          const pos = b.clone().add(out.multiplyScalar(0.28 - 0.1 * zoom)).add(new THREE.Vector3(0, 0.34 - 0.12 * zoom, 0));
+          return { pos, look: b, speed: 3.5 };
+        },
+      };
+    }
     const look = wb.localToWorld(new THREE.Vector3(0, 0.02, 0.04));
     const pos = wb.localToWorld(new THREE.Vector3(0.05, 0.62, 0.5));
     return { key: 'rou-wheel-' + st.round, pos, look, dur: 1.0 };
@@ -376,12 +502,25 @@ export class Roulette {
     else if (st.phase === 'spin') msg = 'No more bets — スピン中…';
     else if (st.phase === 'result') msg = `結果：${st.result?.res}`;
     document.getElementById('rouStatus').textContent = msg;
-    // 自分のチップ表示
+    // チップ表示（自分=金、他のプレイヤー=その人の色で小さく）
     const u = this.u;
-    this.chipLayer.innerHTML = Object.entries(my).map(([k, v]) => {
+    const fmtV = (v) => (v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'K' : v);
+    let html = '';
+    const others = Object.entries(st.bets || {}).filter(([w]) => w !== me);
+    others.forEach(([w, b], i) => {
+      const col = '#' + colorFromId(w).toString(16).padStart(6, '0');
+      const name = this.app.players[w]?.name || '';
+      const ox = ((i % 3) - 1) * 0.22 * u, oy = (0.22 + Math.floor(i / 3) * 0.1) * u;
+      for (const [k, v] of Object.entries(b)) {
+        const z = ZMAP[k]; if (!z) continue;
+        html += `<em style="left:${z.x * u + ox}px;top:${z.y * u - oy}px;background:${col}" title="${name}">${fmtV(v)}</em>`;
+      }
+    });
+    html += Object.entries(my).map(([k, v]) => {
       const z = ZMAP[k]; if (!z) return '';
-      return `<b style="left:${z.x * u}px;top:${z.y * u}px">${v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'K' : v}</b>`;
+      return `<b style="left:${z.x * u}px;top:${z.y * u}px">${fmtV(v)}</b>`;
     }).join('');
+    this.chipLayer.innerHTML = html;
     // 履歴
     const h = st.history || [];
     document.getElementById('rouHist').innerHTML = h.slice(-20).reverse().map((n) => `<i class="${numColor(n)}">${n}</i>`).join('');

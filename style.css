@@ -46,6 +46,7 @@ input, select { font-family: inherit; font-size: 16px; }
 .pl { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; padding: 3px 8px; border-bottom: 1px solid #ffffff10; }
 .pl.me { background: #ffd77022; }
 .pl.off { opacity: 0.4; }
+.pl.cpu { display: block; color: #9ac; font-size: 12px; }
 .pl .tb { color: #9ac; }
 .pl .ch { color: #ffe27a; min-width: 60px; text-align: right; }
 .pl .ch.neg { color: #ff6060; }
@@ -89,6 +90,32 @@ input, select { font-family: inherit; font-size: 16px; }
 .hands .row.me { background: #ffd77018; }
 .plus { color: #6f6; } .minus { color: #f66; }
 
+/* ---------- 歩行 / 着席 / CPU / 卓情報 ---------- */
+.where { font-size: 14px; color: #ffcc66; background: rgba(0,0,0,0.5); padding: 3px 10px; border: 1px solid #6a4a2a; }
+.walkhelp { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 13px; color: #ddd; background: rgba(0,0,0,0.55); padding: 4px 12px; pointer-events: none; }
+.near { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); background: rgba(12,6,12,0.88); border: 2px solid #c9a24a; padding: 10px 14px; text-align: center; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+.near .nt b { font-size: 22px; color: #ffe27a; } .near .nt span { color: #ccc; margin-left: 6px; }
+.near button:disabled { opacity: 0.4; }
+.near small { opacity: 0.6; font-size: 11px; }
+.joy { position: fixed; width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%; border: 2px solid #fff6; background: #0004; pointer-events: none; }
+.joy div { position: absolute; left: 35px; top: 35px; width: 40px; height: 40px; border-radius: 50%; background: #fffa; }
+.modal { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); background: rgba(16,8,14,0.95); border: 2px solid #c9a24a; padding: 12px 16px; width: min(380px, 94vw); z-index: 20; }
+.modal h3 { margin: 0 0 8px; color: #ffcc66; }
+.modal label { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; gap: 8px; }
+.modal input, .modal select { background: #120a0c; color: #fff; border: 1px solid #6a4a1a; padding: 4px; width: 150px; }
+.modal .acts { flex-wrap: wrap; }
+.modal .hint { font-size: 11px; color: #aaa; margin-top: 8px; }
+.tinfo { position: fixed; left: 8px; top: 58px; width: 250px; font-size: 13px; background: rgba(10,4,10,0.7); border: 1px solid #c9a24a88; }
+.tinfo .ttl { background: #c9a24a33; padding: 3px 8px; color: #ffe8b0; }
+.ti { display: grid; grid-template-columns: 10px 1fr; gap: 2px 6px; padding: 3px 8px; border-bottom: 1px solid #ffffff10; align-items: center; }
+.ti.me { background: #ffd77018; }
+.ti .sw { width: 10px; height: 10px; border-radius: 50%; }
+.ti .bt { grid-column: 2; color: #ffe27a; font-size: 12px; }
+.ti .bt b { font-weight: normal; margin-right: 6px; } .ti .bt b.p { color: #9fc0ff; } .ti .bt b.b { color: #ffa0a0; } .ti .bt b.t { color: #a0ffb0; }
+.ti .bt i { color: #777; font-style: normal; }
+.sqm { color: #ff90c0; }
+body.watching .betbox, body.watching #sqCtrl, body.watching #chinRollBox { display: none !important; }
+
 /* ---------- ルーレット ---------- */
 .rboard-wrap { display: flex; justify-content: center; margin: 6px 0; }
 .rboard { position: relative; background: #0c5a36; border: 2px solid #efe2b0; }
@@ -104,6 +131,7 @@ input, select { font-family: inherit; font-size: 16px; }
 .rchips { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
 .rchips b { position: absolute; transform: translate(-50%, -50%); min-width: calc(var(--u) * 0.62); height: calc(var(--u) * 0.62); border-radius: 50%;
   background: #ffd770; color: #2a1400; border: 3px dashed #fff; font-size: calc(var(--u) * 0.24); display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 0 #000; padding: 0 2px; }
+.rchips em { position: absolute; transform: translate(-50%, -50%); font-style: normal; font-size: calc(var(--u) * 0.2); color: #fff; padding: 0 3px; border-radius: 6px; border: 1px solid #fff8; text-shadow: 1px 1px 0 #000; opacity: 0.9; }
 .racts { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; }
 .racts .chipsel { margin: 0; }
 .rtotal { font-size: 14px; } .rtotal b { color: #ffe27a; font-size: 18px; }
@@ -128,6 +156,7 @@ input, select { font-family: inherit; font-size: 16px; }
 
 @media (max-width: 640px) {
   .plist { display: none; }
+  .tinfo { width: 170px; font-size: 11px; }
   .chips { font-size: 20px; }
   .tab { padding: 5px 8px; font-size: 13px; }
   .chipsel button { width: 40px; height: 40px; font-size: 11px; }
